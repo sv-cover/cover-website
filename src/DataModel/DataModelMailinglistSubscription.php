@@ -8,11 +8,13 @@ use App\DataIter\DataIterMember;
 use App\DataModel\DataModelCommissie;
 use App\DataModel\DataModelMailinglist;
 use App\DataModel\DataModelMember;
+use App\Event\MailingListSubscriptionChangedEvent;
 use App\Exception\NotFoundException;
 use App\Legacy\Database\DataIter;
 use App\Legacy\Database\DataIterNotFoundException;
 use App\Legacy\Database\DataModel;
 use App\Legacy\Database\DatabaseLiteral;
+use Symfony\Contracts\EventDispatcher\EventDispatcherInterface;
 
 class DataModelMailinglistSubscription extends DataModel
 {
@@ -23,7 +25,29 @@ class DataModelMailinglistSubscription extends DataModel
     public function __construct(
         private DataModelMailinglist $mailinglistModel,
         private DataModelMember $memberModel,
+        private EventDispatcherInterface $dispatcher,
     ) {
+    }
+
+    /**
+     * Let others (e.g. the Google Groups sync) know an address was added to or
+     * removed from a list.
+     */
+    private function _dispatch_changed(DataIterMailinglist $list, ?string $email): void
+    {
+        $this->dispatcher->dispatch(new MailingListSubscriptionChangedEvent($list, $email));
+    }
+
+    /**
+     * Member iters made from subscription rows only have some of the fields,
+     * so get the email address from the database if it is missing.
+     */
+    private function _member_email(DataIterMember $member): ?string
+    {
+        if ($member->has_value('email'))
+            return $member['email'];
+
+        return $this->memberModel->get_iter($member->get_id())['email'];
     }
 
     private function _is_opt_out_subscription_id($id, &$list_id = null, &$member_id = null)
@@ -348,12 +372,16 @@ class DataModelMailinglistSubscription extends DataModel
 
     public function subscribe_guest(DataIterMailinglist $list, $naam, $email)
     {
-        return $this->db->insert('mailinglijsten_abonnementen', array(
+        $result = $this->db->insert('mailinglijsten_abonnementen', array(
             'abonnement_id' => sha1(uniqid('', true)),
             'naam' => $naam,
             'email' => $email,
             'mailinglijst_id' => intval($list['id'])
         ));
+
+        $this->_dispatch_changed($list, $email);
+
+        return $result;
     }
 
     public function subscribe_member(DataIterMailinglist $list, DataIterMember $member)
@@ -383,6 +411,8 @@ class DataModelMailinglistSubscription extends DataModel
                 throw new \RuntimeException('Subscribing to unknown list type not supported');
         }
 
+        $this->_dispatch_changed($list, $this->_member_email($member));
+
         $this->mailinglistModel->send_subscription_mail($list, $member->get_full_name(ignorePrivacy: true), $member['email']);
     }
 
@@ -405,7 +435,9 @@ class DataModelMailinglistSubscription extends DataModel
                     'lid_id' => intval($member['id'])
                 );
 
-                return $this->db->insert('mailinglijsten_opt_out', $data);
+                $result = $this->db->insert('mailinglijsten_opt_out', $data);
+                $this->_dispatch_changed($lijst, $this->_member_email($member));
+                return $result;
         }
     }
 
@@ -416,10 +448,16 @@ class DataModelMailinglistSubscription extends DataModel
 
         $subscription['opgezegd_op'] = (new \DateTime())->format('Y-m-d H:i:s');
 
+        // Opt-out lists: unsubscribe_member lets others know of the change
         if ($this->_is_opt_out_subscription_id($subscription['id']))
             return $this->unsubscribe_member($subscription['mailinglist'], $subscription['lid']);
-        else
-            return $this->update($subscription);
+
+        $result = $this->update($subscription);
+
+        $email = $subscription['lid_id'] ? $this->_member_email($subscription['lid']) : $subscription['email'];
+        $this->_dispatch_changed($subscription['mailinglist'], $email);
+
+        return $result;
     }
 
     public function get_member_for_iter(DataIterMailinglistSubscription $iter)

@@ -6,12 +6,14 @@ use App\DataModel\DataModelMailinglist;
 use App\DataModel\DataModelMailinglistArchive;
 use App\DataModel\DataModelMailinglistSubscription;
 use App\DataModel\DataModelMember;
+use App\Exception\GoogleGroupsException;
 use App\Exception\NotFoundException;
 use App\Exception\UnauthorizedException;
 use App\Form\MailingListType;
 use App\Form\Type\MemberIdType;
 use App\Legacy\Authentication\Authentication;
 use App\Legacy\Policy\Policy;
+use App\Utils\GoogleGroupsSync;
 use App\Utils\UrlUtils;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\Form\Exception\TransformationFailedException;
@@ -37,7 +39,17 @@ class MailingListsController extends AbstractController
     public function __construct(
         private DataModelMailinglist $model,
         private Policy $policy,
+        private GoogleGroupsSync $googleSync,
     ) {
+    }
+
+    /**
+     * Tell list owners when a change could not be pushed to Google.
+     */
+    private function flashGoogleErrors(): void
+    {
+        foreach ($this->googleSync->takeErrors() as $error)
+            $this->addFlash('notice', $error);
     }
 
     #[Route('/mailing_lists', name: 'mailing_lists.list', methods: ['GET'])]
@@ -111,6 +123,50 @@ class MailingListsController extends AbstractController
     }
 
     /**
+     * Sync the list's subscriptions to the Google group with the same address.
+     * GET shows what would change, POST makes the changes.
+     */
+    #[Route('/mailing_lists/{id<\d+>}/google_sync', name: 'mailing_lists.google_sync', methods: ['GET', 'POST'])]
+    public function googleSync(int $id, Request $request): Response
+    {
+        $list = $this->model->get_iter($id);
+
+        if (!$this->policy->userCanUpdate($list))
+            throw new UnauthorizedException('You are not allowed to sync this mailing list.');
+
+        $form = $this->createFormBuilder(null, ['csrf_token_id' => 'google_sync_' . $list['id']])
+            ->add('submit', SubmitType::class, ['label' => __('Sync with Google')])
+            ->getForm();
+        $form->handleRequest($request);
+
+        $plan = null;
+        $result = null;
+        $error = null;
+
+        // Syncing a big list takes many requests to Google
+        set_time_limit(300);
+
+        try {
+            if ($form->isSubmitted() && $form->isValid())
+                $result = $this->googleSync->sync($list);
+            else
+                $plan = $this->googleSync->plan($list);
+        } catch (GoogleGroupsException $e) {
+            $error = $e->getMessage();
+        } catch (\Throwable $e) {
+            $error = sprintf(__('Could not reach Google: %s'), $e->getMessage());
+        }
+
+        return $this->render('mailing_lists/google_sync.html.twig', [
+            'list' => $list,
+            'form' => $form,
+            'plan' => $plan,
+            'result' => $result,
+            'error' => $error,
+        ]);
+    }
+
+    /**
      * Endpoint to allow list owners to manually subscribe members.
      *
      * TODO: better naming to differentiate between admin and user actions
@@ -142,6 +198,7 @@ class MailingListsController extends AbstractController
         if ($form->isSubmitted() && $form->isValid()) {
             $member = $memberModel->get_iter($form->get('member_id')->getData());
             $subscriptionModel->subscribe_member($list, $member);
+            $this->flashGoogleErrors();
             return $this->redirectToRoute('mailing_lists.single', ['id' => $list->get_id()]);
         }
 
@@ -187,6 +244,7 @@ class MailingListsController extends AbstractController
                 $form->get('name')->getData(),
                 $form->get('email')->getData(),
             );
+            $this->flashGoogleErrors();
             return $this->redirectToRoute('mailing_lists.single', ['id' => $list->get_id()]);
         }
 
@@ -223,9 +281,11 @@ class MailingListsController extends AbstractController
             ->getForm();
         $form->handleRequest($request);
 
-        if ($form->isSubmitted() && $form->isValid())
+        if ($form->isSubmitted() && $form->isValid()) {
             foreach ($form->get('unsubscribe')->getData() as $subscription)
                 $subscription->cancel();
+            $this->flashGoogleErrors();
+        }
 
         return $this->redirectToRoute('mailing_lists.single', ['id' => $list->get_id()]);
     }

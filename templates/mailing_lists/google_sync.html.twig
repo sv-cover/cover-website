@@ -1,0 +1,78 @@
+{% extends 'mailing_lists/_single_layout.html.twig' %}
+
+{% set iter = list %}
+{% set active_tab = 'google' %}
+
+{% macro address_list(emails) %}
+    {% if emails is empty %}
+        <p><em>{{ __('None') }}</em></p>
+    {% else %}
+        <ul>
+            {% for email in emails %}
+                <li>{{ email }}</li>
+            {% endfor %}
+        </ul>
+    {% endif %}
+{% endmacro %}
+
+{% block tab_content %}
+<section id="mailing-list-google-sync" class="is-active content">
+    <h2>{{ __('Sync with Google') }}</h2>
+
+    {% if error %}
+        <div class="notification is-danger">{{ error }}</div>
+    {% elseif result %}
+        {% if result.failed is empty %}
+            <div class="notification is-success">
+                {{ __('The Google group %s now has the same members as this list.')|format(list.adres) }}
+            </div>
+        {% else %}
+            <div class="notification is-warning">
+                {{ __('Not all changes could be made. Try syncing again later.') }}
+            </div>
+            <h3>{{ __('Failed') }}</h3>
+            <ul>
+                {% for email, message in result.failed %}
+                    <li>{{ email }}: {{ message }}</li>
+                {% endfor %}
+            </ul>
+        {% endif %}
+        <h3>{{ __('Added to the group') }} ({{ result.added|length }})</h3>
+        {{ _self.address_list(result.added) }}
+        <h3>{{ __('Removed from the group') }} ({{ result.removed|length }})</h3>
+        {{ _self.address_list(result.removed) }}
+    {% elseif plan %}
+        <p>
+            {{ __('Syncing makes the members of the Google group %s the same as the subscriptions of this list. Owners and managers of the group are left alone.')|format(list.adres) }}
+        </p>
+        <p>
+            {{ __('%d addresses are already in the group.')|format(plan.unchanged) }}
+            {% if plan.managers is not empty %}
+                {{ __('Owners and managers: %s.')|format(plan.managers|join(', ')) }}
+            {% endif %}
+        </p>
+        <h3>{{ __('Will be added') }} ({{ plan.add|length }})</h3>
+        {{ _self.address_list(plan.add) }}
+        <h3>{{ __('Will be removed') }} ({{ plan.remove|length }})</h3>
+        {{ _self.address_list(plan.remove) }}
+
+        {% if plan.add is not empty or plan.remove is not empty %}
+            {{ form_start(form) }}
+                {{ form_errors(form) }}
+                <div class="field">
+                    <div class="control buttons">
+                        {{ form_widget(form.submit, {color: 'primary'}) }}
+                        <a href="{{ path('mailing_lists.single', {id: list.id}) }}" class="button">{{ __('Cancel') }}</a>
+                    </div>
+                </div>
+            {{ form_end(form) }}
+        {% else %}
+            <div class="notification is-success">{{ __('The Google group is already in sync with this list.') }}</div>
+        {% endif %}
+    {% endif %}
+
+    <p>
+        <a href="{{ path('mailing_lists.single', {id: list.id}) }}">{{ __('Back to the subscriptions') }}</a>
+    </p>
+</section>
+{% endblock %}
