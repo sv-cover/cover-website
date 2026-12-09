@@ -2,7 +2,6 @@
 
 namespace App\DataModel;
 
-use App\Bridge\Filemanager;
 use App\DataIter\DataIterPage;
 use App\DataModel\DataModelCommissie;
 use App\Legacy\Database\DataIter;
@@ -10,6 +9,7 @@ use App\Legacy\Database\DataModel;
 use App\Legacy\Database\SearchProviderInterface;
 use App\Legacy\I18n;
 use App\Markup\Markup;
+use App\Storage\MediaStorage;
 use App\Utils\SearchUtils;
 use Symfony\Component\DependencyInjection\Attribute\Lazy;
 use Symfony\Component\DependencyInjection\ParameterBag\ContainerBagInterface;
@@ -30,7 +30,7 @@ class DataModelPage extends DataModel implements SearchProviderInterface
 
     public function __construct(
         public ContainerBagInterface $params,
-        public Filemanager $filemanager,
+        public MediaStorage $media,
         #[Lazy] private DataModelCommissie $committeeModel, // Lazy to prevent circular dependencies
         private Markup $markup,
     ) {

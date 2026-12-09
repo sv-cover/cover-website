@@ -2,7 +2,7 @@
 namespace App\Form;
 
 use App\DataModel\DataModelCommissie;
-use App\Form\Type\FilemanagerFileType;
+use App\Form\Type\MediaImageType;
 use App\Form\Type\CommitteeIdType;
 use App\Form\Type\MarkupType;
 use App\Legacy\Authentication\Authentication;
@@ -33,9 +33,10 @@ class PageType extends AbstractType
                 'label' => __('Page Content'),
                 'required' => false,
             ])
-            ->add('cover_image_url', FilemanagerFileType::class, [
+            ->add('cover_image_url', MediaImageType::class, [
                 'label' => __('Image'),
                 'required' => false,
+                'folder' => 'pages',
             ])
             ->add('submit', SubmitType::class);
 

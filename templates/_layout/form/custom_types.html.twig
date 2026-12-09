@@ -33,13 +33,27 @@
     </div>
 {% endblock %}
 
-{% block filemanager_file_widget %}
-    {%- set attr = attr|merge({
-        'data-filemanager': true,
-        'data-filemanager-cta': __("Choose an image…"),
-        'data-filemanager-url': config.filemanager_url,
-    }) -%}
-    {{- block('form_widget_simple') -}}
+{% block media_image_widget %}
+    <div class="media-image-field">
+        {% if current_url %}
+            <figure class="media-image-preview">
+                <img src="{{ current_url }}" alt="{{ __('Current image') }}" loading="lazy">
+            </figure>
+        {% endif %}
+        {{ form_widget(form.file, {
+            cta: current_url ? __('Replace image…') : __('Choose an image…'),
+            attr: form.file.vars.attr|merge({placeholder: current_name ?: __('No image selected')}),
+        }) }}
+        {% if form.remove is defined %}
+            {% if current_url %}
+                <div class="media-image-remove">
+                    {{ form_widget(form.remove) }}
+                </div>
+            {% else %}
+                {% do form.remove.setRendered %}
+            {% endif %}
+        {% endif %}
+    </div>
 {% endblock %}
 
 {% block member_id_widget %}

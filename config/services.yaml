@@ -22,6 +22,7 @@ parameters:
         - jpeg
         - jpg
         - png
+    # Images that haven't been migrated to the object storage yet (app:media:migrate-from-filemanager)
     app.filemanager_root: 'https://filemanager.svcover.nl'
     app.facedetect.script_path: opt/facedetect/suggest_faces.py
     app.facedetect.python_path: '%env(APP_FACE_DETECT_PYTHON_PATH)%'

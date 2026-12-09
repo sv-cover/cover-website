@@ -1,4 +1,4 @@
-# Photo storage
+# Photo and image storage
 
 The originals of photos in photo books are stored in an S3-compatible object storage: Hetzner Object Storage in production, and [LocalStack](https://www.localstack.cloud/) for development.
 
@@ -59,3 +59,22 @@ Use `--book <id>` to migrate a single book and `-v` to list photos that are miss
 ## Deleting photos
 
 Deleting a photo or book on the website does not delete its original from the bucket, just like it never deleted files from the photos directory before.
+
+# Images of pages, partners and events
+
+Page cover images, partner logos and event images are uploaded with a normal file field on their edit forms (`MediaImageType`). When editing, the form shows the current image; uploading a new file replaces it, and optional images can be removed. Submitting without a new file keeps the current image.
+
+Uploads are stored in the same bucket under `media/<pages|partners|events>/`, and the database columns (`pages.cover_image_url`, `partners.logo_url`, `partners.logo_dark_url`, `agenda.image_url`) contain the object key. Partner logos may also be SVG files; the other fields accept JPEG, PNG and WebP.
+
+The website serves them at `/media/...`. These images are public. Add `?w=<width>` for a resized version: widths are rounded up to a multiple of 100 (at most 2400) and images are never upscaled. Resized versions are cached in the `media.cache` pool, and browsers may cache them for a year, as a key is never reused for a different image.
+
+## Moving images off the filemanager
+
+Columns that still contain a filemanager path (anything not starting with `media/`) keep working: their images are still loaded from `filemanager.svcover.nl`. To move them to the object storage:
+
+```bash
+php bin/console app:media:migrate-from-filemanager --dry-run
+php bin/console app:media:migrate-from-filemanager
+```
+
+This downloads every image in use from the filemanager, stores it as `media/filemanager/<old path>` and updates the database. Images used by several rows are copied once. Images that fail are listed and keep using the filemanager, so the command can be run again later. Once nothing uses the filemanager anymore, `App\Bridge\Filemanager` and the `app.filemanager_*` settings can be removed.

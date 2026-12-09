@@ -28,14 +28,14 @@ class DataIterPage extends DataIter implements SearchResultInterface
     {
         if (empty($this['cover_image_url']))
             return '';
-        return $this->model->filemanager->getFileUrl($this['cover_image_url'], $width);
+        return $this->model->media->getUrl($this['cover_image_url'], $width);
     }
 
     public function get_cover_image_orientation()
     {
         if (empty($this['cover_image_url']))
             return false;
-        $size = $this->model->filemanager->getImageSize($this['cover_image_url']);
+        $size = $this->model->media->getImageSize($this['cover_image_url']);
 
         if (!isset($size))
             return false;
