@@ -10,21 +10,23 @@ use App\DataModel\DataModelPhotobookFace;
 use App\DataModel\DataModelPhotobookReactie;
 use App\Exception\UnauthorizedException;
 use App\Form\PhotoBookType;
-use App\Form\PhotoType;
 use App\Legacy\Authentication\Authentication;
 use App\Legacy\Database\DatabasePDO;
 use App\Legacy\Policy\Policy;
+use App\Storage\PhotoStorage;
 use App\Utils\PhotoBookUtils;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
-use Symfony\Component\Form\Extension\Core\Type\CollectionType;
+use Symfony\Component\Form\Extension\Core\Type\FileType;
 use Symfony\Component\Form\Extension\Core\Type\SubmitType;
 use Symfony\Component\Form\Extension\Core\Type\TextType;
+use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\RedirectResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Symfony\Component\HttpKernel\Attribute\MapQueryParameter;
 use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Component\String\Slugger\AsciiSlugger;
 use Symfony\Component\Validator\Constraints as Assert;
@@ -166,193 +168,202 @@ class PhotoBooksController extends AbstractController
         ]);
     }
 
-    #[Route('/{book_id}/add_photos', name: 'photo_books.add_photos', methods: ['GET', 'POST'])]
-    public function addPhotos(
-        DataModelPhotobookFace $faceModel,
-        Request $request,
-        string $book_id,
-    ): Response|RedirectResponse
+    /** File types the uploader accepts: MIME type => file extension */
+    const UPLOAD_TYPES = [
+        'image/jpeg' => 'jpg',
+        'image/png' => 'png',
+        'image/gif' => 'gif',
+    ];
+
+    /** Maximum size of a single uploaded photo, in bytes */
+    const UPLOAD_MAX_SIZE = 50 * 1024 * 1024;
+
+    #[Route('/{book_id}/add_photos', name: 'photo_books.add_photos', methods: ['GET'])]
+    public function addPhotos(string $book_id): Response
+    {
+        $book = $this->getUpdatableBook($book_id);
+
+        // Only used to render the standard file input, uploading happens in JavaScript
+        $form = $this->createFormBuilder(null, ['csrf_protection' => false])
+            ->add('photos', FileType::class, [
+                'label' => __('Photos'),
+                'multiple' => true,
+                'required' => false,
+                'cta' => __('Choose photos…'),
+                'attr' => ['accept' => implode(',', array_keys(self::UPLOAD_TYPES))],
+            ])
+            ->getForm();
+
+        return $this->render('photos/books/add_photos.html.twig', [
+            'book' => $book,
+            'form' => $form,
+            'accepted_types' => array_keys(self::UPLOAD_TYPES),
+            'max_size' => self::UPLOAD_MAX_SIZE,
+        ]);
+    }
+
+    /**
+     * Step 1 of uploading: hand out presigned URLs, so the browser can upload
+     * the photos straight to the object storage.
+     */
+    #[Route('/{book_id}/add_photos/sign', name: 'photo_books.add_photos.sign', methods: ['POST'])]
+    public function addPhotosSign(Request $request, PhotoStorage $storage, string $book_id): JsonResponse
+    {
+        $book = $this->getUpdatableBook($book_id);
+        $this->checkUploadCsrfToken($request, $book);
+
+        $files = $request->toArray()['files'] ?? null;
+
+        if (!is_array($files) || count($files) === 0 || count($files) > 1000)
+            throw new BadRequestHttpException('Expected a list of files');
+
+        $uploads = [];
+
+        foreach ($files as $file) {
+            $name = (string) ($file['name'] ?? '');
+            $type = (string) ($file['type'] ?? '');
+            $size = (int) ($file['size'] ?? 0);
+
+            if (!isset(self::UPLOAD_TYPES[$type])) {
+                $uploads[] = ['error' => sprintf(__('%s is not a JPEG, PNG or GIF image.'), $name)];
+                continue;
+            }
+
+            if ($size <= 0 || $size > self::UPLOAD_MAX_SIZE) {
+                $uploads[] = ['error' => sprintf(__('%s is larger than %d MB.'), $name, self::UPLOAD_MAX_SIZE / 1024 / 1024)];
+                continue;
+            }
+
+            $key = $this->makeUploadKey($book, $name, self::UPLOAD_TYPES[$type]);
+
+            $uploads[] = [
+                'key' => $key,
+                'url' => $storage->presignUpload($key, $type),
+                'content_type' => $type,
+            ];
+        }
+
+        return $this->json(['uploads' => $uploads]);
+    }
+
+    /**
+     * Step 2 of uploading: called for each photo once the browser uploaded it
+     * to the object storage. Adds the photo to the book.
+     */
+    #[Route('/{book_id}/add_photos/complete', name: 'photo_books.add_photos.complete', methods: ['POST'])]
+    public function addPhotosComplete(Request $request, PhotoStorage $storage, string $book_id): JsonResponse
+    {
+        $book = $this->getUpdatableBook($book_id);
+        $this->checkUploadCsrfToken($request, $book);
+
+        $data = $request->toArray();
+        $key = (string) ($data['key'] ?? '');
+        $description = mb_substr(trim((string) ($data['description'] ?? '')), 0, 255);
+
+        // Only accept keys we handed out for this book
+        if (!str_starts_with($key, $this->getUploadPrefix($book)) || str_contains($key, '..'))
+            throw new BadRequestHttpException('Invalid key');
+
+        foreach ($book->get_photos() as $photo)
+            if ($photo->get('filepath') === $key)
+                return $this->json(['id' => $photo->get_id()]);
+
+        try {
+            $stat = $storage->stat($key);
+        } catch (NotFoundHttpException $e) {
+            return $this->json(['error' => __('The photo was not uploaded.')], Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
+
+        try {
+            if ($stat['size'] > self::UPLOAD_MAX_SIZE)
+                throw new \RuntimeException('Photo is too large');
+
+            $iter = new DataIterPhoto($this->model, -1, [
+                'boek' => $book->get_id(),
+                'beschrijving' => $description,
+                'filepath' => $key,
+            ]);
+
+            // The presigned URL doesn't enforce the file type, so check the actual
+            // contents before anything (like ImageMagick) processes it.
+            $info = @getimagesize($iter->get_local_path());
+            if (!$info || !isset(self::UPLOAD_TYPES[$info['mime']]))
+                throw new \RuntimeException("Uploaded file {$key} is not a JPEG, PNG or GIF image");
+
+            $id = $this->model->insert($iter);
+        } catch (\Exception $exception) {
+            \Sentry\captureException($exception);
+            $storage->delete($key);
+            return $this->json(['error' => __('The photo could not be processed. Is it a valid image?')], Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
+
+        return $this->json([
+            'id' => $id,
+            'url' => $this->generateUrl('photos.single', ['photo_id' => $id, 'book_id' => $book->get_id()]),
+        ]);
+    }
+
+    /**
+     * Step 3 of uploading: called when the browser is done uploading.
+     */
+    #[Route('/{book_id}/add_photos/finish', name: 'photo_books.add_photos.finish', methods: ['POST'])]
+    public function addPhotosFinish(Request $request, DataModelPhotobookFace $faceModel, string $book_id): JsonResponse
+    {
+        $book = $this->getUpdatableBook($book_id);
+        $this->checkUploadCsrfToken($request, $book);
+
+        // Update photo book last_update timestamp
+        $book['last_update'] = new \DateTime();
+        $this->model->update_book($book);
+
+        // Update faces (but re-run on all photos to align clusters)
+        try {
+            $faceModel->refresh_faces($book->get_photos());
+        } catch (\Exception $exception) {
+            // Face detection is optional, don't fail the upload because of it.
+            \Sentry\captureException($exception);
+        }
+
+        return $this->json([
+            'redirect' => $this->generateUrl('photo_books.single', ['book_id' => $book->get_id()]),
+        ]);
+    }
+
+    private function getUpdatableBook(string $book_id): DataIterPhotobook
     {
         $book = $this->photoBookUtils->getBook($book_id);
+
+        if (!($book instanceof DataIterPhotobook) || $book instanceof DataIterRootPhotobook || !ctype_digit((string) $book->get_id()))
+            throw $this->createNotFoundException('Photos can only be added to regular photo books.');
 
         if (!$this->policy->userCanUpdate($book))
             throw new UnauthorizedException('You are not allowed to add photos to this photobook.');
 
-        $form = $this->createFormBuilder(null)
-            ->add('photos', CollectionType::class, [
-                'label' => __('Photos'),
-                'entry_type' => PhotoType::class,
-                'entry_options' => [
-                    'add_photo' => true
-                ],
-                'allow_add' => true,
-                'allow_delete' => true,
-                'delete_empty' =>  function ($value = []) {
-                    return empty($value['add']);
-                },
-                'prototype_data' => [
-                    'add' => true,
-                ],
-                'mapped' => false,
-            ])
-            ->add('submit', SubmitType::class, ['label' => __('Re-run face detection')])
-            ->getForm();
-        $form->handleRequest($request);
-
-        $errors = [];
-
-        if ($form->isSubmitted() && $form->isValid()) {
-            $photos = [];
-
-            foreach ($form['photos']->getData() as $photo) {
-                try {
-                    $iter = new DataIterPhoto($this->model, -1, [
-                        'boek' => $book->get_id(),
-                        'beschrijving' => $photo['beschrijving'],
-                        'filepath' => $photo['filepath']
-                    ]);
-
-                    if (!$iter->file_exists())
-                        throw new \Exception("File not found");
-
-                    $id = $this->model->insert($iter);
-
-                    $photos[] = new DataIterPhoto($this->model, $id, $iter->data);
-                } catch (\Exception $exception) {
-                    \Sentry\captureException($exception);
-                    $errors[] = $e->getMessage();
-                }
-            }
-
-            if (count($photos)) {
-                // Update photo book last_update timestamp
-                $book['last_update'] = new \DateTime();
-                $this->model->update_book($book);
-
-                // Update faces (but re-run on all photos to align clusters)
-                $faceModel->refresh_faces($book->get_photos());
-            }
-
-            if (count($errors) == 0)
-                return $this->redirectToRoute('photo_books.single', ['book_id' => $book->get_id()]);
-        }
-
-        return $this->render('photos/books/add_photos.html.twig', [
-            'book' => $book,
-            'errors' => $errors,
-            'form' => $form,
-        ]);
+        return $book;
     }
 
-    #[Route('/{book_id}/add_photos/list_dirs', name: 'photo_books.add_photos.list_dirs', methods: ['GET'])]
-    public function addPhotosListDirs(
-        string $book_id,
-        #[MapQueryParameter] ?string $path = null,
-    ): Response
+    private function checkUploadCsrfToken(Request $request, DataIterPhotobook $book): void
     {
-        $book = $this->photoBookUtils->getBook($book_id);
-
-        if (!$this->policy->userCanUpdate($book))
-            throw new UnauthorizedException();
-
-        $photosDir = $this->getParameter('app.photos_dir');
-
-        if (!empty($path))
-            $fsPath = PhotoBookUtils::path_concat($photosDir, $path);
-        else
-            $fsPath = $photosDir;
-
-        $entries = [];
-        foreach (new \FilesystemIterator($fsPath) as $entry)
-            if (is_dir($entry))
-                $entries[] = PhotoBookUtils::path_subtract($entry, $photosDir);
-        rsort($entries);
-
-        return $this->json($entries);
+        if (!$this->isCsrfTokenValid('add_photos_' . $book->get_id(), $request->headers->get('X-CSRF-Token')))
+            throw new BadRequestHttpException('Invalid CSRF token');
     }
 
-    #[Route('/{book_id}/add_photos/list_photos', name: 'photo_books.add_photos.list_photos', methods: ['GET'])]
-    public function addPhotosListPhotos(
-        string $book_id,
-        #[MapQueryParameter] ?string $path = null,
-    ): StreamedResponse
+    private function getUploadPrefix(DataIterPhotobook $book): string
     {
-        $book = $this->photoBookUtils->getBook($book_id);
+        return sprintf('books/%d/', $book->get_id());
+    }
 
-        if (!$this->policy->userCanUpdate($book))
-            throw new UnauthorizedException();
+    private function makeUploadKey(DataIterPhotobook $book, string $filename, string $extension): string
+    {
+        $basename = $this->slugger->slug(pathinfo($filename, PATHINFO_FILENAME))->lower()->truncate(80)->toString();
 
-        $photosDir = $this->getParameter('app.photos_dir');
-        $fsPath = PhotoBookUtils::path_concat($photosDir, $path);
-
-        $iter = \is_dir($fsPath) ? new \FilesystemIterator($fsPath) : [];
-
-        $event = function(string $event, ?string $data = ''): void {
-            echo "event: $event\ndata: $data\n\n";
-            flush();
-        };
-
-        $response = new StreamedResponse(function() use ($iter, $event, $photosDir, $book): void {
-            $bookPhotos = $book->get_photos(); // Only query once
-            foreach ($iter as $entry)
-            {
-                try {
-                    if (!\preg_match('/\.(je?pg|gif)$/i', $entry))
-                        continue;
-
-                    $id = null;
-                    $description = '';
-                    $filePath = PhotoBookUtils::path_subtract($entry, $photosDir);
-
-                    // Find existing photo
-                    foreach ($bookPhotos as $photo) {
-                        if ($photo->get('filepath') == $filePath) {
-                            $id = $photo->get_id();
-                            $description = $photo->get('beschrijving');
-                            break;
-                        }
-                    }
-
-                    $exif_data = @\exif_read_data($entry);
-
-                    if ($exif_data === false)
-                        $exif_data = ['FileDateTime' => \filemtime($entry)];
-
-                    if ($exif_thumbnail = @\exif_thumbnail($entry, $th_width, $th_height, $th_image_type))
-                        $thumbnail = sprintf(
-                            'data:%s;base64,%s',
-                            image_type_to_mime_type($th_image_type),
-                            base64_encode($exif_thumbnail),
-                        );
-                    else
-                        $thumbnail = null;
-
-                    $event('photo', \json_encode([
-                        'id' => $id,
-                        'description' => (string) $description,
-                        'path' => $filePath,
-                        'created_on' => \date('Y-m-d H:i:s',
-                            isset($exif_data['DateTimeOriginal'])
-                                ? \strtotime($exif_data['DateTimeOriginal'])
-                                : $exif_data['FileDateTime']),
-                        'thumbnail' => $thumbnail,
-                    ]));
-
-                } catch (\Exception $e) {
-                    $event('error', json_encode([
-                        'message' => $e->getMessage(),
-                        'file' => $e->getFile(),
-                        'line' => $e->getLine(),
-                        'trace' => $e->getTrace()
-                    ]));
-                }
-            }
-            $event('end');
-        });
-        $response->headers->set('Content-Type', 'text/event-stream');
-        $response->headers->set('Cache-Control', 'no-cache');
-        $response->headers->set('X-Accel-Buffering', 'no');
-        return $response;
+        return sprintf(
+            '%s%s-%s.%s',
+            $this->getUploadPrefix($book),
+            bin2hex(random_bytes(6)), // Prevents collisions between photos with the same name
+            $basename ?: 'photo',
+            $extension,
+        );
     }
 
     #[Route('/{book_id}/delete_photos', name: 'photo_books.delete_photos', methods: ['GET', 'POST'])]
@@ -549,15 +560,6 @@ class PhotoBooksController extends AbstractController
 
             foreach ($book->get_photos() as $photo)
             {
-                // Skip originals we cannot find in this output. Very bad indeed, but not
-                // something that should block downloading of the others.
-                if (!$photo->file_exists())
-                    continue;
-
-                // Skip things that are not files. Apparently, there are some of those…
-                if (!\is_file($photo->get_full_path()))
-                    continue;
-
                 // Skip photo's you cannot access
                 if (!$this->policy->userCanRead($photo))
                     continue;
@@ -569,15 +571,24 @@ class PhotoBooksController extends AbstractController
                 if ($photo->has_value('created_on'))
                     $modificationTime = new \DateTime($photo->get('created_on'));
                 else
-                    $modificationTime = new \DateTime(sprintf('@%d', \filectime($photo->get_full_path())));
+                    $modificationTime = new \DateTime($photo->get('added_on') ?? 'now');
+
+                // Skip originals we cannot find in the storage. Very bad indeed, but not
+                // something that should block downloading of the others.
+                try {
+                    $stream = $photo->read_original_stream();
+                } catch (NotFoundHttpException $e) {
+                    continue;
+                }
 
                 // And finally add the photo to the actual stream
-                $zip->addFileFromPath(
+                $zip->addFileFromStream(
                     fileName: $photoPath,
-                    path: $photo->get_full_path(),
+                    stream: $stream,
                     lastModificationDateTime: $modificationTime,
                     comment: $photo->get('beschrijving') ?? '',
                 );
+                \fclose($stream);
             }
         }
 
@@ -611,7 +622,7 @@ class PhotoBooksController extends AbstractController
 
 
     #[Route('/{book_id}/download/confirm', name: 'photo_books.download.confirm', methods: ['GET'])]
-    public function downloadConfirm(Request $request, string $book_id): Response
+    public function downloadConfirm(Request $request, PhotoStorage $storage, string $book_id): Response
     {
         $book = $this->photoBookUtils->getBook($book_id);
 
@@ -634,17 +645,17 @@ class PhotoBooksController extends AbstractController
                 if ($this->policy->userCanDownloadBook($child))
                     $books[] = $child;
 
-        $totalPhotos = 0;
-        $totalFileSize = 0;
+        $keys = [];
 
-        foreach ($books as $child) {
-            foreach ($child->get_photos() as $photo) {
-                if ($photo->file_exists() && $this->policy->userCanRead($photo)) {
-                    $totalPhotos += 1;
-                    $totalFileSize += $photo->get_file_size();
-                }
-            }
-        }
+        foreach ($books as $child)
+            foreach ($child->get_photos() as $photo)
+                if ($this->policy->userCanRead($photo))
+                    $keys[] = $photo->get_storage_key();
+
+        // Look up all sizes in parallel, photos missing from the storage are left out
+        $sizes = $storage->sizes($keys);
+        $totalPhotos = count(array_filter($keys, fn($key) => isset($sizes[$key])));
+        $totalFileSize = array_sum(array_map(fn($key) => $sizes[$key] ?? 0, $keys));
 
         return $this->render('photos/books/confirm_download.html.twig', [
             'book' => $book,

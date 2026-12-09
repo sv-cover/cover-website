@@ -91,11 +91,13 @@ final class ImageUtils
     /**
      * Inform the browser nothing has changed since last time.
      */
-    public function getNotModifiedResponse(int $expires = self::CACHE_EXPIRES): response
+    public function getNotModifiedResponse(int $expires = self::CACHE_EXPIRES): Response
     {
         $response = new Response();
         $response->setPublic();
         $response->setMaxAge($expires);
+        // Without this, browsers get a 200 with an empty body and show a broken image
+        $response->setNotModified();
         return $response;
     }
 }

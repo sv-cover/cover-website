@@ -29,7 +29,8 @@ parameters:
     app.facedetect.log_path: '%env(APP_FACE_DETECT_LOG_PATH)%'
     env(APP_FACE_DETECT_LOG_PATH): /dev/null
     app.no_iban_string: OUTSIDE_SEPA_AREA
-    app.photos_dir: '%env(APP_PHOTOS_DIR)%'
+    # Only used by app:photos:migrate-to-storage, to copy photos from the old photos directory
+    app.photos_dir: '%env(default::APP_PHOTOS_DIR)%'
     app.photos_scaled_url: '%env(default::APP_PHOTOS_SCALED_URL)%'
     app.timezone: '%env(APP_TIMEZONE)%'
     env(APP_TIMEZONE): Europe/Amsterdam
@@ -71,6 +72,15 @@ services:
             $url: '%app.filemanager_root%'
             $resizableExtensions: '%app.filemanager_resizable_image_extensions%'
             $imageExtensions: '%app.filemanager_image_extensions%'
+
+    App\Storage\PhotoStorage:
+        arguments:
+            $bucket: '%env(default::APP_PHOTOS_S3_BUCKET)%'
+            $region: '%env(default::APP_PHOTOS_S3_REGION)%'
+            $endpoint: '%env(default::APP_PHOTOS_S3_ENDPOINT)%'
+            $accessKey: '%env(default::APP_PHOTOS_S3_ACCESS_KEY)%'
+            $secretKey: '%env(default::APP_PHOTOS_S3_SECRET_KEY)%'
+            $pathStyle: '%env(bool:default::APP_PHOTOS_S3_PATH_STYLE)%'
 
     App\Bridge\Incassomatic:
         arguments:

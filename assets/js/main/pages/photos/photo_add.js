@@ -1,8 +1,18 @@
 import {Bulma} from 'cover-style-system/src/js';
 
+// How many photos are uploaded at the same time
+const CONCURRENT_UPLOADS = 3;
 
-const SELECT_SIZE = 10;
+// How many photos to request upload URLs for at once
+const SIGN_BATCH_SIZE = 50;
 
+/**
+ * Uploads photos straight from the browser to the object storage:
+ * 1. ask the website for presigned upload URLs,
+ * 2. PUT each photo to its URL,
+ * 3. tell the website the photo is there, so it is added to the book,
+ * 4. tell the website we're done, so it can run face detection.
+ */
 class AddPhotosAdmin {
     static parseDocument(context) {
         const elements = context.querySelectorAll('.add-photos');
@@ -10,214 +20,292 @@ class AddPhotosAdmin {
         Bulma.each(elements, element => {
             new AddPhotosAdmin({
                 element: element,
-                listDirsUrl: element.dataset.listDirsUrl,
-                listPhotosUrl: element.dataset.listPhotosUrl,
-                photoBaseUrl: element.dataset.photoBaseUrl,
-                placeholder: element.dataset.fieldNamePlaceholder || '__name__',
+                signUrl: element.dataset.signUrl,
+                completeUrl: element.dataset.completeUrl,
+                finishUrl: element.dataset.finishUrl,
+                csrfToken: element.dataset.csrfToken,
+                acceptedTypes: element.dataset.acceptedTypes.split(','),
+                maxSize: parseInt(element.dataset.maxSize, 10),
             });
         });
     }
 
-    /**
-     * Plugin constructor
-     * @param  {Object} options The options object for this plugin
-     * @return {this} The newly created plugin instance
-     */
     constructor(options) {
         this.element = options.element;
-        this.listDirsUrl = options.listDirsUrl;
-        this.listPhotosUrl = options.listPhotosUrl;
-        this.photoBaseUrl = options.photoBaseUrl;
-        this.placeholder = options.placeholder;
-        this.stream = null;
-        this.initForm();
-        this.initFolderSelector();
-        this.initPhotoSelector();
-    }
+        this.signUrl = options.signUrl;
+        this.completeUrl = options.completeUrl;
+        this.finishUrl = options.finishUrl;
+        this.csrfToken = options.csrfToken;
+        this.acceptedTypes = options.acceptedTypes;
+        this.maxSize = options.maxSize;
 
-    initFolderSelector() {
-        this.folderSelector = this.element.querySelector('#folder-selector');
+        this.items = [];
+        this.uploading = false;
 
-        let element = document.createElement('select');
-        element.size = SELECT_SIZE;
-        element.addEventListener('change', this.handleFolderSelect.bind(this));
-        this.folderSelector.append(element);
-
-        this.loadFolders('', element);
-    }
-
-    initForm() {
-        this.form = this.element.querySelector('#add-photos-form');
-        this.form.addEventListener('submit', this.handleSubmit.bind(this));
-    }
-
-    initPhotoSelector() {
         this.photoSelector = this.element.querySelector('#photo-selector tbody');
         this.photoTemplate = this.element.querySelector('#photo-template');
+        this.errors = this.element.querySelector('#upload-errors');
+        this.submitButton = this.element.querySelector('#upload-submit');
+        this.messages = this.element.querySelector('#status-messages').dataset;
+
+        this.initInput();
+        this.initDropzone();
+
+        this.submitButton.addEventListener('click', this.upload.bind(this));
+        window.addEventListener('beforeunload', this.handleBeforeUnload.bind(this));
     }
 
-    getBasename(path) {
-        let match = path.match(/\/([^\/]+)$/);
-        return match ? match[1] : path;
-    }
-
-    loadFolders(path, element) {
-        // Deconstruct url from template
-        let url = new URL(this.listDirsUrl, window.location.href);
-        const params = new URLSearchParams(url.search);
-
-        params.append('path', path);
-
-        // Reconstruct url
-        url.search = params.toString();
-
-        // Execute request and load modal
-        fetch(url.toString())
-        .then(response => response.json())
-        .then(data => {
-            for (let folder of data) {
-                let option = document.createElement('option');
-                option.value = folder;
-                option.text = this.getBasename(folder);
-                element.add(option, null);
-            }
+    initInput() {
+        this.input = this.element.querySelector('#upload-dropzone input[type=file]');
+        this.input.addEventListener('change', () => {
+            this.addFiles(this.input.files);
+            this.input.value = '';
         });
     }
 
-    loadPhotos(path) {
-        if (this.stream)
-            this.stream.close();
+    initDropzone() {
+        const dropzone = this.element.querySelector('#upload-dropzone');
 
-        this._photoIndex = 0;
+        dropzone.addEventListener('dragover', event => {
+            event.preventDefault();
+            dropzone.classList.add('is-dragover');
+        });
 
-        // Remove all current photos
-        while (this.photoSelector.firstChild)
-            this.photoSelector.removeChild(this.photoSelector.firstChild);
+        dropzone.addEventListener('dragleave', () => dropzone.classList.remove('is-dragover'));
 
-        // Deconstruct url from template
-        let url = new URL(this.listPhotosUrl, window.location.href);
-        const params = new URLSearchParams(url.search);
-
-        params.append('path', path);
-
-        // Reconstruct url
-        url.search = params.toString();
-
-        this.stream = new EventSource(url.toString());
-
-        this.stream.addEventListener('error', this.handleError.bind(this));
-        this.stream.addEventListener('end', event => this.stream.close());
-        this.stream.addEventListener('photo', this.handlePhoto.bind(this));
+        dropzone.addEventListener('drop', event => {
+            event.preventDefault();
+            dropzone.classList.remove('is-dragover');
+            this.addFiles(event.dataTransfer.files);
+        });
     }
 
-    handleError(event) {
-        let data = JSON.parse(event.data);
+    addFiles(files) {
+        if (this.uploading)
+            return;
 
-        // Prepare notification
-        let notificationElement = document.createElement('div');
-        notificationElement.classList.add('notification', 'is-danger');
-        notificationElement.append(document.createTextNode(data.message));
+        for (const file of files) {
+            if (!this.acceptedTypes.includes(file.type)) {
+                this.showError(`${file.name}: not a JPEG, PNG or GIF image.`);
+                continue;
+            }
 
-        // Prepare table structure
-        let trElement = document.createElement('tr');
-        let tdElement = document.createElement('td');
-        tdElement.colSpan = this.photoTemplate.content.firstElementChild.childElementCount;
+            if (file.size > this.maxSize) {
+                this.showError(`${file.name}: larger than ${Math.round(this.maxSize / 1024 / 1024)} MB.`);
+                continue;
+            }
 
-        // Insert into DOM
-        tdElement.append(notificationElement);
-        trElement.append(tdElement);
-        this.photoSelector.append(trElement);
-    }
+            // Skip duplicates (same file selected twice)
+            if (this.items.some(item => item.file.name === file.name && item.file.size === file.size))
+                continue;
 
-    handleFolderSelect(event) {
-        event.preventDefault();
-        event.stopPropagation();
-
-        // Prepare select box
-        let element = event.target.nextElementSibling;
-        if (element) {
-            // Clear current column
-            while (element.firstChild)
-                element.removeChild(element.firstChild);
-
-            // Remove all next column
-            while (element.nextElementSibling)
-                element.nextElementSibling.remove();
-        } else {
-            // event.target is last column
-            element = document.createElement('select');
-            element.size = SELECT_SIZE;
-            element.addEventListener('change', this.handleFolderSelect.bind(this));
-            this.folderSelector.append(element);
+            this.addItem(file);
         }
 
-        // Scroll folder selector all the way to the right
-        this.folderSelector.scrollLeft = this.folderSelector.scrollWidth - this.folderSelector.clientWidth;
-
-        // Load folders and photos (if any)
-        this.loadFolders(event.target.value, element);
-        this.loadPhotos(event.target.value);
+        this.updateSubmitButton();
     }
 
-    handlePhoto(event) {
-        let photo = JSON.parse(event.data);
+    addItem(file) {
+        const fragment = this.photoTemplate.content.cloneNode(true);
+        const row = fragment.firstElementChild;
 
-        // Clone template
-        // Replace stuff to keep Symfony happy
-        let template = this.photoTemplate.cloneNode(true);
-        template.innerHTML = template.innerHTML.replace(new RegExp(this.placeholder, 'g'), this._photoIndex);
-        const element = template.content.cloneNode(true);
+        const item = {
+            file: file,
+            row: row,
+            status: 'waiting',
+            thumbnailUrl: URL.createObjectURL(file),
+        };
 
-        const createdOn = Date.parse(photo['created_on'].replace(' ', 'T'));
-        element.firstElementChild.dataset.sortOrder = createdOn;
+        row.querySelector('.thumbnail img').src = item.thumbnailUrl;
 
-        // Fill thumbnail
-        element.querySelector('.thumbnail img').src = photo['thumbnail'];
+        const filename = row.querySelector('.filename');
+        filename.append(document.createTextNode(file.name));
+        filename.title = file.name;
 
-        // Fill filename
-        let filenameElement = element.querySelector('.filename');
-        filenameElement.append(document.createTextNode(this.getBasename(photo['path'])));
-        filenameElement.title = photo['path'];
+        row.querySelector('.remove-control .delete').addEventListener('click', () => this.removeItem(item));
 
-        // Fill created-on
-        element.querySelector('.created-on').append(document.createTextNode(photo['created_on']));
+        this.setStatus(item, 'waiting');
+        this.items.push(item);
+        this.photoSelector.append(row);
+    }
 
-        // Fill path input
-        let pathInputElement = element.querySelector('input[name*=filepath]');
-        pathInputElement.value = photo['path'];
+    removeItem(item) {
+        if (item.status !== 'waiting' && item.status !== 'failed')
+            return;
 
-        // Set description and input controls depending on whether the photo is already added to the book.
-        let descriptionInputElement = element.querySelector('input[name*=beschrijving]');
-        if (photo['id'] != null) {
-            element.querySelector('.add-control input').remove();
-            element.querySelector('.add-control a').href = this.photoBaseUrl.replace('999999999', photo['id']);
+        URL.revokeObjectURL(item.thumbnailUrl);
+        item.row.remove();
+        this.items = this.items.filter(other => other !== item);
+        this.updateSubmitButton();
+    }
 
-            descriptionInputElement.remove();
-            element.querySelector('.description').append(document.createTextNode(photo['description']));
-        } else {
-            element.querySelector('.add-control a').remove();
-            descriptionInputElement.value = photo['description'];
+    setStatus(item, status, message = null, progress = null) {
+        item.status = status;
+        item.row.dataset.status = status;
+
+        const progressElement = item.row.querySelector('progress');
+        progressElement.hidden = status !== 'uploading';
+        if (progress !== null)
+            progressElement.value = progress;
+
+        const text = item.row.querySelector('.status-text');
+        text.textContent = message || this.messages[status];
+        text.classList.toggle('has-text-danger', status === 'failed');
+        text.classList.toggle('has-text-success', status === 'done');
+
+        // Photos can only be removed or retitled before they are uploaded
+        const editable = status === 'waiting' || status === 'failed';
+        item.row.querySelector('.remove-control .delete').hidden = !editable;
+        item.row.querySelector('.description input').disabled = !editable && status !== 'uploading';
+    }
+
+    updateSubmitButton() {
+        const pending = this.items.filter(item => item.status === 'waiting' || item.status === 'failed');
+        this.submitButton.disabled = this.uploading || pending.length === 0;
+        this.submitButton.classList.toggle('is-loading', this.uploading);
+    }
+
+    showError(message) {
+        const notification = document.createElement('p');
+        notification.classList.add('notification', 'is-danger');
+
+        const button = document.createElement('button');
+        button.classList.add('delete');
+        button.addEventListener('click', () => notification.remove());
+
+        notification.append(button, document.createTextNode(message));
+        this.errors.append(notification);
+    }
+
+    async request(url, data) {
+        const response = await fetch(url, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json',
+                'X-CSRF-Token': this.csrfToken,
+            },
+            body: JSON.stringify(data),
+        });
+
+        let body = null;
+        try {
+            body = await response.json();
+        } catch (e) {
+            // Non-JSON error page
         }
 
-        // Insert at right chronological position or at the end of the list
-        for (let el of this.photoSelector.querySelectorAll('li.photo'))
-            if (el.dataset.sortOrder > createdOn)
-                this.photoSelector.insertBefore(element, el);
+        if (!response.ok)
+            throw new Error((body && body.error) || `Request failed (${response.status})`);
 
-        // If not inserted, insert at the end of the list
-        if (!element.parentElement)
-            this.photoSelector.append(element);
-
-        this._photoIndex++;
+        return body;
     }
 
-    handleSubmit(event) {
-        // Disable form elements
-        setTimeout(() => {
-            this.form.querySelectorAll('select, input, button').forEach(element => {
-                element.disabled = true;
+    async upload() {
+        const queue = this.items.filter(item => item.status === 'waiting' || item.status === 'failed');
+
+        if (queue.length === 0)
+            return;
+
+        this.uploading = true;
+        this.updateSubmitButton();
+
+        try {
+            // Get upload URLs in batches
+            for (let i = 0; i < queue.length; i += SIGN_BATCH_SIZE) {
+                const batch = queue.slice(i, i + SIGN_BATCH_SIZE);
+                const result = await this.request(this.signUrl, {
+                    files: batch.map(item => ({name: item.file.name, type: item.file.type, size: item.file.size})),
+                });
+
+                batch.forEach((item, index) => {
+                    const upload = result.uploads[index];
+                    if (upload.error)
+                        this.setStatus(item, 'failed', upload.error);
+                    else
+                        item.upload = upload;
+                });
+            }
+
+            // Upload with a few workers in parallel
+            const work = queue.filter(item => item.upload && item.status !== 'failed');
+            const worker = async () => {
+                let item;
+                while ((item = work.shift()))
+                    await this.uploadItem(item);
+            };
+            await Promise.all(Array.from({length: CONCURRENT_UPLOADS}, worker));
+
+            const anyDone = this.items.some(item => item.status === 'done');
+            const anyFailed = this.items.some(item => item.status === 'failed');
+
+            if (anyDone) {
+                const result = await this.request(this.finishUrl, {});
+
+                // Only leave the page when everything went well
+                if (!anyFailed) {
+                    this.uploading = false;
+                    window.location.href = result.redirect;
+                    return;
+                }
+            }
+        } catch (error) {
+            this.showError(error.message);
+        }
+
+        this.uploading = false;
+        this.updateSubmitButton();
+    }
+
+    async uploadItem(item) {
+        try {
+            this.setStatus(item, 'uploading', null, 0);
+            await this.putFile(item);
+
+            this.setStatus(item, 'processing');
+            await this.request(this.completeUrl, {
+                key: item.upload.key,
+                description: item.row.querySelector('.description input').value,
             });
-        }, 10);
+
+            this.setStatus(item, 'done');
+        } catch (error) {
+            // Get a new upload URL when retrying
+            item.upload = null;
+            this.setStatus(item, 'failed', error.message);
+        }
+    }
+
+    putFile(item) {
+        // XMLHttpRequest instead of fetch, because fetch has no upload progress
+        return new Promise((resolve, reject) => {
+            const xhr = new XMLHttpRequest();
+            xhr.open('PUT', item.upload.url);
+            xhr.setRequestHeader('Content-Type', item.upload.content_type);
+
+            xhr.upload.addEventListener('progress', event => {
+                if (event.lengthComputable)
+                    this.setStatus(item, 'uploading', null, Math.round(100 * event.loaded / event.total));
+            });
+
+            xhr.addEventListener('load', () => {
+                if (xhr.status >= 200 && xhr.status < 300)
+                    resolve();
+                else
+                    reject(new Error(`Upload failed (${xhr.status})`));
+            });
+
+            xhr.addEventListener('error', () => reject(new Error('Upload failed. Is the storage reachable?')));
+            xhr.send(item.file);
+        });
+    }
+
+    handleBeforeUnload(event) {
+        if (this.uploading) {
+            event.preventDefault();
+            event.returnValue = this.messages.leave;
+            return this.messages.leave;
+        }
     }
 }
 

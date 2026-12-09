@@ -4,7 +4,7 @@ namespace App\DataIter;
 
 use App\Exception\NotFoundException;
 use App\Legacy\Database\DataIter;
-use App\Utils\PhotoBookUtils;
+use App\Storage\PhotoStorage;
 
 class DataIterPhoto extends DataIter
 {
@@ -86,11 +86,11 @@ class DataIterPhoto extends DataIter
         return $this->model->get_likes_for_photo($this);
     }
 
+    /** Path of a local copy of the original, only downloaded when needed. */
+    private ?string $_local_path = null;
+
     public function compute_size()
     {
-        if (!$this->file_exists())
-            throw new NotFoundException("Could not find original file {$this->get('filepath')}");
-
         if ($exif_data = $this->get_exif_data()) {
             $size = [
                 'width' => $exif_data['COMPUTED']['Width'],
@@ -104,7 +104,7 @@ class DataIterPhoto extends DataIter
 
             return $size;
         }
-        else if ($size = @getimagesize($this->get_full_path()))
+        else if ($size = @getimagesize($this->get_local_path()))
             return [
                 'width' => $size[0],
                 'height' => $size[1]
@@ -115,22 +115,17 @@ class DataIterPhoto extends DataIter
 
     public function compute_hash()
     {
-        if (!$this->file_exists())
-            throw new NotFoundException("Could not find original file {$this->get('filepath')}");
-
-        return hash_file('CRC32', $this->get_full_path(), false);
+        return hash_file('CRC32', $this->get_local_path(), false);
     }
 
     public function compute_created_on_timestamp()
     {
-        if (!$this->file_exists())
-            throw new NotFoundException("Could not find original file {$this->get('filepath')}");
-
         $exif_data = $this->get_exif_data();
 
-        if (!$exif_data)
-            return new \DateTime();
+        if (!$exif_data || (!isset($exif_data['DateTimeOriginal']) && !isset($exif_data['FileDateTime'])))
+            return date('Y-m-d H:i:s');
 
+        // FileDateTime of a downloaded copy is the download time, so prefer the EXIF date
         return date('Y-m-d H:i:s', isset($exif_data['DateTimeOriginal'])
             ? strtotime($exif_data['DateTimeOriginal'])
             : $exif_data['FileDateTime']);
@@ -146,24 +141,66 @@ class DataIterPhoto extends DataIter
         return $this->model->get_book($this->get('boek'));
     }
 
-    public function get_full_path()
+    public function get_storage(): PhotoStorage
     {
-        return PhotoBookUtils::path_concat($this->model->params->get('app.photos_dir'), $this->get('filepath'));
+        return $this->model->photoStorage;
+    }
+
+    /** The key of the original in the object storage. */
+    public function get_storage_key(): string
+    {
+        return $this->get('filepath');
+    }
+
+    /**
+     * Download the original to a temporary file (once per request) for functions
+     * that need a local file, like exif_read_data().
+     *
+     * @throws NotFoundException if the original is missing from the storage.
+     */
+    public function get_local_path(): string
+    {
+        if ($this->_local_path === null)
+            $this->_local_path = $this->get_storage()->downloadToTempFile($this->get_storage_key());
+
+        return $this->_local_path;
+    }
+
+    /**
+     * Read the original image.
+     *
+     * @throws NotFoundException if the original is missing from the storage.
+     */
+    public function read_original(): string
+    {
+        if ($this->_local_path !== null)
+            return file_get_contents($this->_local_path);
+
+        return $this->get_storage()->read($this->get_storage_key());
+    }
+
+    /**
+     * @return resource
+     * @throws NotFoundException if the original is missing from the storage.
+     */
+    public function read_original_stream()
+    {
+        return $this->get_storage()->readStream($this->get_storage_key());
     }
 
     public function file_exists()
     {
-        return file_exists($this->get_full_path());
+        return $this->get_storage()->exists($this->get_storage_key());
     }
 
     public function get_exif_data()
     {
-        return @exif_read_data($this->get_full_path());
+        return @exif_read_data($this->get_local_path());
     }
 
     public function get_file_size()
     {
-        return filesize($this->get_full_path());
+        return $this->get_storage()->stat($this->get_storage_key())['size'];
     }
 
     public function get_scope()

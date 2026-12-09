@@ -77,19 +77,34 @@ class DataModelPhotobookFace extends DataModel
             $photo_ids[] = $photo->get_id();
 
         $command = strtr(
-            '{python} {script} {photos_dir} {photo_ids} >> {log_path} 2>&1 & echo $!',
+            '{python} {script} {photo_ids} >> {log_path} 2>&1 & echo $!',
             [
                 '{python}' => escapeshellcmd($this->params->get('app.facedetect.python_path')),
                 '{script}' => escapeshellarg($this->params->get('app.facedetect.script_path')),
-                '{photos_dir}' => escapeshellarg($this->params->get('app.photos_dir')),
-                '{photo_ids}' => implode(' ', $photo_ids),
+                '{photo_ids}' => implode(' ', array_map('intval', $photo_ids)),
                 '{log_path}' => escapeshellarg($this->params->get('app.facedetect.log_path')),
             ],
         );
 
-        $pid = shell_exec($command);
+        // Pass the storage configuration through the environment, so the
+        // credentials don't show up in the process list.
+        $env = getenv();
+        foreach (['ENDPOINT', 'REGION', 'BUCKET', 'ACCESS_KEY', 'SECRET_KEY', 'PATH_STYLE'] as $name) {
+            $name = 'APP_PHOTOS_S3_' . $name;
+            $env[$name] = (string) ($_ENV[$name] ?? $_SERVER[$name] ?? getenv($name) ?: '');
+        }
 
-        if (is_null($pid))
+        $process = proc_open($command, [1 => ['pipe', 'w']], $pipes, null, $env);
+
+        if (!is_resource($process))
+            throw new \Exception("Could not start suggest_faces process");
+
+        // The shell prints the pid of the background process and exits
+        $pid = stream_get_contents($pipes[1]);
+        fclose($pipes[1]);
+        proc_close($process);
+
+        if (empty($pid))
             throw new \Exception("Could not start suggest_faces process");
 
         return intval(rtrim($pid, " "));

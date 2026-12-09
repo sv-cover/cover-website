@@ -1,16 +1,17 @@
 .add-photos
-    #folder-selector
-        overflow-x: auto
-        white-space: nowrap
-        border: $control-border-width solid $border
+    .dropzone
+        padding: 2rem 1rem
+        border: 2px dashed $border
+        border-radius: $radius
         background: $body-background-color
+        transition: border-color 0.1s, background-color 0.1s
 
-        select
-            min-width: 25%
-            vertical-align: top
-            border: none
-            background: $body-background-color
-            color: $text
+        &.is-dragover
+            border-color: $primary
+            background: $scheme-main-ter
+
+        .help
+            margin-top: 0.75rem
 
     #photo-selector
 
@@ -36,13 +37,23 @@
                 object-fit: contain
                 height: 100%
 
-        .created-on,
+        .status,
         .path
-            white-space: nowrap
             font-size: $size-7
 
-        .created-on
+        .path
+            white-space: nowrap
+
+        .status
+            width: 10em
+            min-width: 10em
             text-align: right
+
+            .progress
+                margin-bottom: 0.25rem
+
+        .remove-control
+            width: 1.5rem
 
         .description
             min-width: 10em
