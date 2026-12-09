@@ -72,6 +72,12 @@ services:
             $resizableExtensions: '%app.filemanager_resizable_image_extensions%'
             $imageExtensions: '%app.filemanager_image_extensions%'
 
+    App\Bridge\GoogleGroups:
+        arguments:
+            $credentialsPath: '%env(default::GOOGLE_GROUPS_CREDENTIALS)%'
+            $adminUser: '%env(default::GOOGLE_GROUPS_ADMIN)%'
+            $domains: '%env(default::GOOGLE_GROUPS_DOMAINS)%'
+
     App\Bridge\Incassomatic:
         arguments:
             $url: '%env(INCASSOMATIC_URL)%'

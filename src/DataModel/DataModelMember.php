@@ -7,6 +7,7 @@ use App\DataIter\DataIterMember;
 use App\DataModel\DataModelCommissie;
 use App\DataModel\DataModelPhotobookFace;
 use App\DataModel\DataModelProfilePicture;
+use App\Event\MemberEmailChangedEvent;
 use App\Exception\InactiveMemberException;
 use App\Legacy\Authentication\Authentication;
 use App\Legacy\Database\DataIter;
@@ -14,6 +15,7 @@ use App\Legacy\Database\DataModel;
 use App\Legacy\Database\SearchProviderInterface;
 use App\Legacy\Database\DataIterNotFoundException;
 use Symfony\Component\DependencyInjection\Attribute\Lazy;
+use Symfony\Contracts\EventDispatcher\EventDispatcherInterface;
 
 class DataModelMember extends DataModel implements SearchProviderInterface
 {
@@ -44,7 +46,29 @@ class DataModelMember extends DataModel implements SearchProviderInterface
         #[Lazy] private DataModelPhotobookFace $photobookModel, // Lazy to prevent circular dependencies
         #[Lazy] private DataModelProfilePicture $profilePictureModel, // Lazy to prevent circular dependencies
         public Secretary $secretary,
+        private EventDispatcherInterface $dispatcher,
     ) {
+    }
+
+    /**
+     * Update a member. If their email address changed, let others (e.g. the
+     * Google Groups sync) know.
+     */
+    public function update(DataIter $iter)
+    {
+        $oldEmail = null;
+        $emailChanged = in_array('email', $iter->changed_fields());
+
+        // DataIter doesn't remember old values, so get it from the database
+        if ($emailChanged)
+            $oldEmail = $this->db->query_value(sprintf('SELECT email FROM %s WHERE id = %d', $this->table, $iter->get_id()));
+
+        $result = parent::update($iter);
+
+        if ($emailChanged && strcasecmp((string) $oldEmail, (string) $iter['email']) !== 0)
+            $this->dispatcher->dispatch(new MemberEmailChangedEvent($iter, $oldEmail, $iter['email']));
+
+        return $result;
     }
 
     public function get_jarigen()

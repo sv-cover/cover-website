@@ -2,6 +2,7 @@
 
 namespace App\Twig;
 
+use App\Bridge\GoogleGroups;
 use App\DataIter\DataIterMember;
 use App\DataIter\DataIterPage;
 use App\DataModel\DataModelCommissie;
@@ -26,6 +27,7 @@ class AppExtension extends AbstractExtension
         private UrlGeneratorInterface $router,
         private ContainerBagInterface $params,
         private HumanizeUtils $humanize,
+        private GoogleGroups $googleGroups,
     ) {
     }
 
@@ -45,6 +47,7 @@ class AppExtension extends AbstractExtension
         return [
             new TwigFunction('committee_member', [$this, 'getCommitteeMember']),
             new TwigFunction('get_page', [$this, 'getPageFromSlug']),
+            new TwigFunction('google_groups_enabled', fn() => $this->googleGroups->isEnabled()),
             new TwigFunction('get_sentry_id', fn() => \Sentry\SentrySdk::getCurrentHub()->getLastEventId()),
         ];
     }

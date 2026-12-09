@@ -36,3 +36,6 @@ plan.md
 
 ### IDE Files ###
 .idea/
+
+### Credentials file from Google Admin
+google-groups-credentials.json
