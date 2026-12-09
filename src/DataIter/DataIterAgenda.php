@@ -81,7 +81,7 @@ class DataIterAgenda extends DataIter implements SearchResultInterface
     {
         if (empty($this['image_url']))
             return '';
-        return $this->model->filemanager->getFileUrl($this['image_url'], $width);
+        return $this->model->media->getUrl($this['image_url'], $width);
     }
 
     public function get_committee()

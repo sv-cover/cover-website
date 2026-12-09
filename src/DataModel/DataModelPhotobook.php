@@ -14,6 +14,7 @@ use App\Legacy\Database\DataIterNotFoundException;
 use App\Legacy\Database\DataModel;
 use App\Legacy\Database\SearchProviderInterface;
 use App\Policy\PolicyPhotobook;
+use App\Storage\PhotoStorage;
 use App\Utils\SearchUtils;
 use Symfony\Component\DependencyInjection\Attribute\Lazy;
 use Symfony\Component\DependencyInjection\ParameterBag\ContainerBagInterface;
@@ -48,6 +49,7 @@ class DataModelPhotobook extends DataModel implements SearchProviderInterface
         public Authentication $auth,
         public ContainerBagInterface $params,
         private TagAwareCacheInterface $photosCache,
+        public PhotoStorage $photoStorage,
         #[Lazy] private DataModelPhotobookFace $faceModel, // Lazy to prevent circular dependencies
         #[Lazy] private DataModelPhotobookReactie $commentModel, // Lazy to prevent circular dependencies
         #[Lazy] private DataModelPhotobookLike $likeModel, // Lazy to prevent circular dependencies

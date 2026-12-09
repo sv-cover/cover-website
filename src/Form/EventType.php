@@ -5,7 +5,7 @@ use App\DataIter\DataIterAgenda;
 use App\Form\DataTransformer\IntToBooleanTransformer;
 use App\Form\DataTransformer\StringToDateTimeTransformer;
 use App\Form\Type\CommitteeIdType;
-use App\Form\Type\FilemanagerFileType;
+use App\Form\Type\MediaImageType;
 use App\Form\Type\MarkupType;
 use Symfony\Component\Form\AbstractType;
 use Symfony\Component\Form\CallbackTransformer;
@@ -64,9 +64,10 @@ class EventType extends AbstractType
                 'attr' => ['maxlength' => 100],
                 'required' => false,
             ])
-            ->add('image_url', FilemanagerFileType::class, [
+            ->add('image_url', MediaImageType::class, [
                 'label' => __('Image'),
                 'required' => false,
+                'folder' => 'events',
                 'help' => __("This image will neatly decorate your event page, and help stand it out on the homepage. Design hint: the image will always be cropped to a 2:1 ratio (with one exception, when it's a 1:1 (square) cropped out of the centre).")
             ])
             ->add('facebook_id', TextType::class, [

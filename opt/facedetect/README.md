@@ -4,6 +4,7 @@
 
 - Setup models (see models/Readme.md).
 - Setup Python and Postgres.
+- The script reads the photos from the object storage, using the same `APP_PHOTOS_S3_*` environment variables as the website. The website passes these on when it starts the script.
 - Set path_to_suggest_faces_log in config if you're interested in logs.
 - Test by going to a photoalbum as PhotoCee, add view=people to the url and click "Re-run face detection." Check the logs to see what happened.
 

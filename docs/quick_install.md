@@ -150,7 +150,7 @@ Some things will not work with this setup.
 
 ### Fixing config
 
-Photo albums will not show photos. To fix this, enable the `APP_PHOTOS_SCALED_URL` setting in `.env.local`.
+Photo albums will not show photos. To fix this, enable the `APP_PHOTOS_SCALED_URL` setting in `.env.local`, or set up a local object storage with LocalStack as described in [photo_storage.md](photo_storage.md).
 
 ### ImageMagick
 

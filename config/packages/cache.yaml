@@ -34,3 +34,7 @@ framework:
                 adapter: cache.adapter.filesystem
                 tags: true
 
+            media.cache:
+                adapter: cache.adapter.filesystem
+                tags: true
+

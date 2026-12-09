@@ -2,7 +2,6 @@
 
 namespace App\DataModel;
 
-use App\Bridge\Filemanager;
 use App\DataModel\DataModelCommissie;
 use App\DataModel\DataModelSignUpForm;
 use App\DataIter\DataIterAgenda;
@@ -10,6 +9,7 @@ use App\Legacy\Authentication\Authentication;
 use App\Legacy\Database\DataIter;
 use App\Legacy\Database\DataModel;
 use App\Legacy\Database\SearchProviderInterface;
+use App\Storage\MediaStorage;
 use App\Utils\SearchUtils;
 
 class DataModelAgenda extends DataModel implements SearchProviderInterface
@@ -24,7 +24,7 @@ class DataModelAgenda extends DataModel implements SearchProviderInterface
 
     public function __construct(
         private Authentication $auth,
-        public Filemanager $filemanager,
+        public MediaStorage $media,
         private DataModelCommissie $committeeModel,
         private DataModelSignUpForm $signUpFormModel,
     ) {

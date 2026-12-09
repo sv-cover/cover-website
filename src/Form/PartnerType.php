@@ -3,7 +3,7 @@ namespace App\Form;
 
 use App\DataModel\DataModelPartner;
 use App\Form\DataTransformer\IntToBooleanTransformer;
-use App\Form\Type\FilemanagerFileType;
+use App\Form\Type\MediaImageType;
 use App\Form\Type\MarkupType;
 use Symfony\Component\Form\AbstractType;
 use Symfony\Component\Form\Extension\Core\Type\CheckboxType;
@@ -37,12 +37,16 @@ class PartnerType extends AbstractType
                 'default_protocol' => null, // if not, it renders as text type…
                 'constraints' => new Assert\Url(),
             ])
-            ->add('logo_url', FilemanagerFileType::class, [
+            ->add('logo_url', MediaImageType::class, [
                 'label' => __('Logo'),
+                'folder' => 'partners',
+                'allow_svg' => true,
             ])
-            ->add('logo_dark_url', FilemanagerFileType::class, [
+            ->add('logo_dark_url', MediaImageType::class, [
                 'label' => __('Logo (dark mode)'),
                 'required' => false,
+                'folder' => 'partners',
+                'allow_svg' => true,
                 'help' => __('Dark mode version of the logo, defaults to the normal logo if not provided'),
             ])
             ->add('profile', MarkupType::class, [

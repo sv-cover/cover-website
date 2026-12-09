@@ -234,9 +234,6 @@ class PhotosController extends AbstractController
         if (!$this->policy->userCanDownload($photo) || !$this->policy->userCanRead($photo))
             throw new UnauthorizedException('You may need to login to download this photo.');
 
-        if (!$photo->file_exists())
-            throw $this->createNotFoundException('Could not find original file');
-
         $response = $this->_serveCachedOriginal($request, $photo);
         $response->headers->set('Content-Disposition', HeaderUtils::makeDisposition(
             HeaderUtils::DISPOSITION_ATTACHMENT,
@@ -294,9 +291,6 @@ class PhotosController extends AbstractController
         if ($scale > 1.0 || (!$width && !$height))
             return $this->_serveCachedOriginal($request, $photo);
 
-        if (!$photo->file_exists())
-            throw $this->createNotFoundException("Could not find original file.");
-
         return $this->_serveCached(
             $request,
             $photo,
@@ -307,9 +301,6 @@ class PhotosController extends AbstractController
 
     private function _serveCachedOriginal(Request $request, DataIterPhoto $photo): Response
     {
-        if (!$photo->file_exists())
-            throw $this->createNotFoundException("Could not find original file.");
-
         return $this->_serveCached(
             $request,
             $photo,
@@ -327,8 +318,10 @@ class PhotosController extends AbstractController
     {
         $cache = $this->photosCache;
 
-        // Return not modified if no changes since the client last checked
-        $lastModified = gmdate(DATE_RFC1123, filemtime($photo->get_full_path()));
+        // Return not modified if no changes since the client last checked. Use the
+        // database rather than the object storage, so cached images need no storage requests.
+        // A missing original is detected when the image is generated (NotFoundException).
+        $lastModified = gmdate(DATE_RFC1123, strtotime($photo->get('added_on') ?? $photo->get('created_on') ?? 'now'));
         if ($cache->hasItem($key) && $request->headers->get('if-modified-since') == $lastModified)
             return $this->imageUtils->getNotModifiedResponse(self::CACHE_EXPIRES);
 
@@ -343,8 +336,11 @@ class PhotosController extends AbstractController
 
     private function _generateScaled(DataIterPhoto $photo, int $width, int $height): string
     {
+        // Read first, so a missing original is a 404 (NotFoundException)
+        $original = $photo->read_original();
+
         $imagick = new \Imagick();
-        $imagick->readImage($photo->get_full_path());
+        $imagick->readImageBlob($original);
 
         if ($imagick->getImageFormat() == 'GIF') {
             // Is it a GIF image? Scale each frame individually
@@ -378,8 +374,11 @@ class PhotosController extends AbstractController
 
     private function _generateOriginal(DataIterPhoto $photo): string
     {
+        // Read first, so a missing original is a 404 (NotFoundException)
+        $original = $photo->read_original();
+
         $imagick = new \Imagick();
-        $imagick->readImage($photo->get_full_path());
+        $imagick->readImageBlob($original);
 
         // If GIF, return blob without modification
         if ($imagick->getImageFormat() == 'GIF')
